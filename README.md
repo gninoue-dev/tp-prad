@@ -1,6 +1,6 @@
 # TP PRAD : le jeu de la devinette
 
-Travaux pratiques de systèmes distribués, Licence 2. Le serveur garde un nombre secret entre 0 et 100, le client propose, le serveur répond « Grand », « Petit » ou « Bravo ».
+Travaux pratiques de systèmes distribués, Licence 2, réalisés en binôme par **Gninoue Jean-Marc** et **Samouka Emmanuel**. Le serveur garde un nombre secret entre 0 et 100, le client propose, le serveur répond « Grand », « Petit » ou « Bravo ».
 
 ## TP 1 : un client, un serveur
 
