@@ -6,12 +6,12 @@
 
 #ifdef _WIN32  //compilateur
     #include <winsock2.h>
-    #include <ws2tcpip.h>  //winsock pour win
+    #include <ws2tcpip.h>  // winsock pour windows
     #pragma comment(lib, "ws2_32.lib")
     typedef int socklen_t;
 #else
     #include <sys/socket.h>
-    #include <netinet/in.h> //posix pou linux
+    #include <netinet/in.h> // posix pour linux
     #include <arpa/inet.h>
     #include <unistd.h>
     #define INVALID_SOCKET -1
@@ -27,7 +27,7 @@ void send_msg(SOCKET sock, const std::string& msg) {
 #ifdef _WIN32
     send(sock, msg.c_str(), (int)msg.size(), 0);
 #else
-    send(sock, msg.c_str(), msg.size(), MSG_NOSIGNAL); // client parti : pas d'arret brutal du serveur
+    send(sock, msg.c_str(), msg.size(), MSG_NOSIGNAL); // si le client part, le serveur ne doit pas s'arreter avec lui
 #endif
 }
 
@@ -45,22 +45,22 @@ int main(int argc, char** argv) {
     WSAStartup(MAKEWORD(2, 2), &wsa);
 #endif
 
-    srand((unsigned)time(nullptr));// initialise le generateur de nombre 
-    int R = rand() % 101; // nombre secret entre 0 et 100
+    srand((unsigned)time(nullptr));// sinon on aurait le meme nombre a chaque lancement 
+    int R = rand() % 101; // le nombre a deviner, entre 0 et 100
 
-    SOCKET server_sock = socket(AF_INET, SOCK_STREAM, 0); //cre
+    SOCKET server_sock = socket(AF_INET, SOCK_STREAM, 0); // cree la socket du serveur
     if (server_sock == INVALID_SOCKET) {
         std::cerr << "Erreur creation socket\n";
         return 1;
     }
 
-    // Permet de reutiliser le port immediatement apres fermeture
+    // sans ca il fallait attendre un moment avant de pouvoir relancer le serveur
     int opt = 1;
     setsockopt(server_sock, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
 
     sockaddr_in addr{};
     addr.sin_family      = AF_INET;
-    addr.sin_addr.s_addr = INADDR_ANY;   // definie l'addresse 
+    addr.sin_addr.s_addr = INADDR_ANY;   // definit l'adresse 
     addr.sin_port        = htons(port);
 
     if (bind(server_sock, (sockaddr*)&addr, sizeof(addr)) == SOCKET_ERROR) {
@@ -91,7 +91,7 @@ int main(int argc, char** argv) {
         std::string data = recv_msg(client_sock);
         if (data.empty()) break; // client deconnecte
 
-        // Supprimer espaces / retours en bout de chaine
+        // on enleve les espaces et les retours a la ligne a la fin
         while (!data.empty() && (data.back() == '\n' || data.back() == '\r' || data.back() == ' '))
             data.pop_back();
 
@@ -100,7 +100,7 @@ int main(int argc, char** argv) {
         try {
             size_t pos = 0;
             S = std::stoi(data, &pos);
-            if (pos != data.size()) valid = false; // caracteres en trop
+            if (pos != data.size()) valid = false; // il y a autre chose apres le nombre, on refuse
         } catch (...) {
             valid = false;
         }

@@ -20,7 +20,7 @@
 #define PORT        5000
 #define BUFFER_SIZE 4096
 
-// Page HTML embarquée, servie directement par le serveur sur les requêtes HTTP normales
+// La page du jeu est directement dans le programme, du coup il n'y a qu'un seul fichier à lancer
 static const std::string HTML_PAGE = R"RAWHTML(<!DOCTYPE html>
 <html lang="fr">
 <head>
@@ -527,11 +527,11 @@ static const std::string HTML_PAGE = R"RAWHTML(<!DOCTYPE html>
 </html>
 )RAWHTML";
 
-// Rotation gauche 32 bits, utilisée par SHA1
+// décale les bits vers la gauche en les faisant revenir à droite, SHA1 en a besoin
 static uint32_t rol32(uint32_t x, int n) { return (x << n) | (x >> (32 - n)); }
 
-// Calcule SHA1 puis encode le résultat en Base64
-// Utilisé pour le handshake WebSocket (RFC 6455)
+/* Ce code permet de calculer la clé que le navigateur attend pour ouvrir le WebSocket :
+   un SHA1 puis un encodage en Base64. On l'a écrit nous-mêmes, sans bibliothèque (RFC 6455). */
 static std::string sha1_b64(const std::string& input) {
     uint32_t h0=0x67452301, h1=0xEFCDAB89, h2=0x98BADCFE, h3=0x10325476, h4=0xC3D2E1F0;
     std::string msg = input;
@@ -580,7 +580,7 @@ static std::string sha1_b64(const std::string& input) {
     return out;
 }
 
-// Encode un message texte en trame WebSocket (FIN + opcode 0x1)
+// emballe un texte dans une trame WebSocket (0x1 veut dire texte)
 static std::string ws_encode(const std::string& payload) {
     std::string frame;
     frame += (char)0x81;
@@ -596,7 +596,7 @@ static std::string ws_encode(const std::string& payload) {
     return frame;
 }
 
-// Représente une salle de jeu avec ses deux participants
+// une salle, c'est deux joueurs : celui qui choisit le nombre et celui qui devine
 struct Salle {
     int    id;
     int    fd_proposeur = -1;
@@ -607,7 +607,7 @@ std::mutex           g_mutex;
 std::map<int, Salle> g_salles;
 std::atomic<int>     g_next_id{1};
 
-// Affiche un message de log en précisant la salle concernée
+// on écrit le numéro de la salle devant, sinon avec plusieurs parties on s'y perd
 void log_srv(int salle, const std::string& msg) {
     std::lock_guard<std::mutex> lk(g_mutex);
     if (salle > 0)
@@ -622,7 +622,7 @@ void ws_send(int fd, const std::string& msg) {
     send(fd, frame.c_str(), frame.size(), MSG_NOSIGNAL);
 }
 
-// Lit exactement n octets : TCP peut les livrer en plusieurs morceaux
+// TCP peut couper un message en plusieurs morceaux, du coup on lit jusqu'à avoir les n octets
 static bool recv_exact(int fd, uint8_t* buf, size_t n) {
     while (n > 0) {
         ssize_t lu = recv(fd, buf, n, 0);
@@ -633,7 +633,7 @@ static bool recv_exact(int fd, uint8_t* buf, size_t n) {
     return true;
 }
 
-// Reçoit un message texte. Rien (nullopt) si le client est parti ou ne respecte pas le protocole.
+// Lit un message du joueur. Si le joueur est parti ou envoie n'importe quoi, on ne rend rien (nullopt).
 std::optional<std::string> ws_recv(int fd) {
     while (true) {
         uint8_t tete[2], ext[2], mask[4];
@@ -643,7 +643,7 @@ std::optional<std::string> ws_recv(int fd) {
             if (!recv_exact(fd, ext, 2)) return std::nullopt;
             len = (ext[0] << 8) | ext[1];
         }
-        // Un navigateur masque toujours ses trames, et le jeu n'envoie que des messages courts
+        // un navigateur masque toujours ses messages, et les nôtres sont courts : tout le reste est refusé
         if (!(tete[1] & 0x80) || len > 1024 || !recv_exact(fd, mask, 4)) return std::nullopt;
         std::string msg(len, '\0');
         if (!recv_exact(fd, (uint8_t*)msg.data(), len)) return std::nullopt;
@@ -651,8 +651,8 @@ std::optional<std::string> ws_recv(int fd) {
 
         int opcode = tete[0] & 0x0F;
         if (opcode == 0x1) return msg;               // texte
-        if (opcode == 0x8) return std::nullopt;      // fermeture
-        if (opcode == 0x9) {                         // ping : on répond pong
+        if (opcode == 0x8) return std::nullopt;      // le joueur ferme la connexion
+        if (opcode == 0x9) {                         // le navigateur vérifie qu'on est là, on répond
             std::string pong = ws_encode(msg);
             pong[0] = (char)0x8A;
             send(fd, pong.data(), pong.size(), MSG_NOSIGNAL);
@@ -660,17 +660,18 @@ std::optional<std::string> ws_recv(int fd) {
     }
 }
 
-// Le client a-t-il quitté la page pendant l'attente ? (regarde sans consommer)
+/* Ce code permet de savoir si le joueur a fermé la page pendant qu'il attend.
+   On regarde ce qui arrive sans le consommer. */
 static bool parti(int fd) {
     uint8_t o;
     ssize_t n = recv(fd, &o, 1, MSG_PEEK | MSG_DONTWAIT);
     return n == 0 || (n == 1 && (o & 0x0F) == 0x8);
 }
 
-// Gère le déroulement d'une partie dans un thread dédié
+// une partie complète, chaque salle a son propre thread
 void gerer_partie(int salle_id) {
     Salle s;
-    {   // copie faite sous le verrou : les autres threads modifient la table des salles
+    {   // on copie pendant que c'est verrouillé, car les autres threads touchent aussi à la table des salles
         std::lock_guard<std::mutex> lk(g_mutex);
         s = g_salles[salle_id];
     }
@@ -678,7 +679,7 @@ void gerer_partie(int salle_id) {
 
     ws_send(s.fd_proposeur, "OK:Entrez le nombre secret (0-100): ");
 
-    // Attente et validation du nombre secret envoyé par le proposeur
+    // on attend un nombre correct de celui qui propose
     int secret = -1;
     while (true) {
         auto recu = ws_recv(s.fd_proposeur);
@@ -707,7 +708,7 @@ void gerer_partie(int salle_id) {
     std::vector<Tent> hist;
     int numero = 0;
 
-    // Boucle principale : on lit les propositions du devineur jusqu'à la bonne réponse
+    // on lit les propositions jusqu'à ce que le nombre soit trouvé
     while (true) {
         auto recu = ws_recv(s.fd_devineur);
         if (!recu) {
@@ -743,7 +744,6 @@ void gerer_partie(int salle_id) {
         }
     }
 
-    // Affichage du bilan en console à la fin de la partie
     {
         std::lock_guard<std::mutex> lk(g_mutex);
         std::cout << "\n--- BILAN SALLE " << salle_id << " ---\n";
@@ -759,12 +759,12 @@ void gerer_partie(int salle_id) {
     g_salles.erase(salle_id);
 }
 
-// Parse les headers HTTP d'une requête brute et les retourne dans une map (clés en minuscules)
+// découpe les en-têtes HTTP, avec les noms en minuscules pour les retrouver facilement
 static std::map<std::string,std::string> parse_headers(const std::string& raw) {
     std::map<std::string,std::string> h;
     std::istringstream ss(raw);
     std::string line;
-    std::getline(ss, line); // première ligne : GET / HTTP/1.1
+    std::getline(ss, line); // on saute la première ligne, GET / HTTP/1.1
     while (std::getline(ss, line)) {
         if (line == "\r" || line.empty()) break;
         auto pos = line.find(':');
@@ -781,9 +781,9 @@ static std::map<std::string,std::string> parse_headers(const std::string& raw) {
     return h;
 }
 
-// Gère un client : sert la page HTML pour les requêtes HTTP, fait le handshake WebSocket sinon
+// Ce code permet de s'occuper d'un visiteur : soit il demande la page, soit il ouvre le WebSocket pour jouer
 void gerer_client(int fd, std::string ip) {
-    // Les en-têtes peuvent arriver en plusieurs morceaux : on lit jusqu'à la ligne vide
+    // les en-têtes peuvent arriver en plusieurs fois, on lit jusqu'à la ligne vide
     std::string raw;
     while (raw.find("\r\n\r\n") == std::string::npos) {
         char buf[BUFFER_SIZE];
@@ -793,7 +793,7 @@ void gerer_client(int fd, std::string ip) {
     }
     auto headers = parse_headers(raw);
 
-    // Requête HTTP classique : on renvoie la page HTML embarquée
+    // pas de WebSocket demandé, donc on envoie juste la page
     if (headers.find("upgrade") == headers.end() || strcasecmp(headers["upgrade"].c_str(), "websocket") != 0) {
         std::string body = HTML_PAGE;
         std::string resp = "HTTP/1.1 200 OK\r\n"
@@ -805,7 +805,7 @@ void gerer_client(int fd, std::string ip) {
         return;
     }
 
-    // Handshake WebSocket : calcul de l'Accept et envoi de la réponse 101
+    // on répond 101 avec la clé calculée, et la connexion devient un WebSocket
     std::string ws_key = headers.count("sec-websocket-key") ? headers["sec-websocket-key"] : "";
     std::string accept = sha1_b64(ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
 
@@ -832,17 +832,16 @@ void gerer_client(int fd, std::string ip) {
                     + " creee. En attente d'un devineur...");
         log_srv(id, "Salle creee par " + ip);
 
-        // On attend qu'un devineur rejoigne la salle
         while (true) {
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
             std::lock_guard<std::mutex> lk(g_mutex);
             if (!g_salles.count(id) || g_salles[id].fd_devineur != -1) break;
-            if (parti(fd)) { g_salles.erase(id); close(fd); break; } // personne ne rejoindra une salle vide
+            if (parti(fd)) { g_salles.erase(id); close(fd); break; } // plus personne ne pourra rejoindre cette salle, on arrête
         }
 
     } else if (role == "DEVINEUR") {
         int id = -1;
-        // On cherche une salle disponible avec un proposeur déjà connecté
+        // on cherche une salle où quelqu'un attend déjà un adversaire
         while (id == -1) {
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
             if (parti(fd)) { close(fd); return; }
@@ -889,7 +888,7 @@ int main(int argc, char** argv) {
     std::cout << "Ouvert sur http://[VOTRE_IP]:" << port << "\n";
     std::cout << "En attente de connexions...\n\n";
 
-    // Boucle d'acceptation : chaque client est géré dans un thread séparé
+    // un thread par visiteur, comme ça personne n'attend les autres
     while (true) {
         sockaddr_in ca{};
         socklen_t cl = sizeof(ca);
